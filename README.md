@@ -649,7 +649,8 @@ verbose: true
 map_name: production_network
 layout: "kk"
 domain: 'company.local'
-exclude_string: 'test-,dev-,phone'
+exclude_string: 'test-,dev-,phone' # avoid login in devices w/ this pattern
+excluded_in_topology: false # add/remove exluded devices from topology
 timeout: 60
 ```
 

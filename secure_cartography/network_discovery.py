@@ -14,6 +14,7 @@ import json
 import signal
 from functools import wraps
 import errno
+from rich import print as rprint
 
 import networkx as nx
 import numpy as np
@@ -508,7 +509,7 @@ class NetworkDiscovery:
 
                 # Check exclusion patterns using the normalized neighbor ID
                 exclude_patterns = self.config.exclude_string.split(',') if self.config.exclude_string else []
-                if exclude_patterns and any(
+                if exclude_patterns and not self.config.excluded_in_topology and any(
                         pattern.lower() in normalized_neighbor_id.lower() for pattern in exclude_patterns):
                     self.logger.info(f"Skipping excluded device: {normalized_neighbor_id}")
                     continue
@@ -533,6 +534,14 @@ class NetworkDiscovery:
                     # Always add the connection using the normalized neighbor hostname as the key
                     self.logger.debug(f"Adding connection for {normalized_neighbor_id}: {local_port} -> {remote_port}")
                     self._add_neighbor(device, normalized_neighbor_id, connection_data, protocol)
+
+                    # Avoid login in devices w/ excluded pattern. At this point they are added to topology
+                    exclude_patterns = self.config.exclude_string.split(',') if self.config.exclude_string else []
+                    if exclude_patterns and any(
+                            pattern.lower() in normalized_neighbor_id.lower() for pattern in exclude_patterns):
+                        self.logger.info(f"Skipping excluded device: {normalized_neighbor_id}")
+                        rprint(f"[yellow]Skipping excluded device: {normalized_neighbor_id}[/yellow]")
+                        continue
 
                     # Queue the device for discovery if it has an IP and hasn't been processed
                     if neighbor_ip and not self._is_known_device(neighbor_ip):

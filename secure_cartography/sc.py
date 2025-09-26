@@ -31,6 +31,7 @@ def process_config(args) -> dict:
         'alternate_password': '',
         'domain_name': '',
         'exclude_string': '',
+        'excluded_in_topology': False,
         'output_dir': './output',
         'timeout': 30,
         'max_devices': 100,
@@ -85,7 +86,8 @@ def main():
     parser.add_argument('--alternate-username', help='Alternate username for fallback authentication')
     parser.add_argument('--alternate-password', help='Alternate password for fallback authentication')
     parser.add_argument('--domain-name', help='Domain name for device resolution')
-    parser.add_argument('--exclude-string', help='Comma-separated list of strings to exclude from discovery')
+    parser.add_argument('--exclude-string', help='Comma-separated list of patterns to avoid login attempts')
+    parser.add_argument('--exclude-in-topology', help='Leave/remove excluded devices in topology', choices=['true', 'false'])
     parser.add_argument('--output-dir', help='Output directory for discovery results')
     parser.add_argument('--timeout', type=int, help='Timeout in seconds for device connections')
     parser.add_argument('--max-devices', type=int, help='Maximum number of devices to discover')
