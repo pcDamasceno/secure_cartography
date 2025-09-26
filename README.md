@@ -649,7 +649,7 @@ verbose: true
 map_name: production_network
 layout: "kk"
 domain: 'company.local'
-exclude: 'test-,dev-,phone'
+exclude_string: 'test-,dev-,phone'
 timeout: 60
 ```
 
