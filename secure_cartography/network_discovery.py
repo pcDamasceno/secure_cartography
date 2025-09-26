@@ -336,7 +336,7 @@ class NetworkDiscovery:
                             if device:
                                 neighbors = capabilities.get('neighbors', {})
 
-                                if capabilities['platform'] == "ios":
+                                if capabilities['platform'] == "ios" or capabilities['platform'] == "iosxr":
                                     self.get_ios_cdp(current_device, capabilities)
                                 self.logger.info(f"Processing {len(neighbors)} neighbors for {device.hostname}")
                                 self._process_neighbors(device, neighbors)

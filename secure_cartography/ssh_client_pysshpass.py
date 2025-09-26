@@ -1,11 +1,10 @@
 import sys
 import paramiko
-import click
 from queue import Queue, Empty
 import threading
 import time
 import os
-
+from rich import print as rprint
 
 def ssh_client(host, user, password, cmds, invoke_shell, prompt, prompt_count, timeout, disable_auto_add_policy, look_for_keys, inter_command_time, connect_only=False):
     """
