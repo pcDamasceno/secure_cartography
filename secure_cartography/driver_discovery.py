@@ -3,9 +3,11 @@ import logging
 import os
 import socket
 import traceback
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Union, Any
 from dataclasses import dataclass, field, asdict
 from napalm import get_network_driver
+from pydantic import BaseModel, Field
+from copy import deepcopy
 
 from secure_cartography.ssh_client_pysshpass import ssh_client
 from secure_cartography.tfsm_fire import TextFSMAutoEngine
@@ -14,8 +16,7 @@ from secure_cartography.util import get_db_path
 
 logger = logging.getLogger('netmiko')
 
-@dataclass
-class DeviceInfo:
+class DeviceInfo(BaseModel):
     hostname: str
     ip: str
     username: str
@@ -72,12 +73,51 @@ class DriverDiscovery:
 
 
             # Check output for NXOS indicators
-            if 'Nexus' in output or 'NX-OS' in output:
+            if 'nexus' in output or 'nx-os' in output.lower():
                 return True
             return False
 
         except Exception as e:
             self.logger.error(f"Error checking NX-OS platform for {device.hostname}: {str(e)}")
+            return False
+
+    def check_iosxr_platform(self, device):
+        """Check if device is running NX-OS using direct SSH."""
+        try:
+            # Set up commands - we need terminal length and show version
+            # commands = "enable,term len 0,show version"
+
+            output = ssh_client(
+                host=device.hostname,
+                user=device.username,
+                password=device.password,
+                cmds="show version",
+                invoke_shell=False,
+                prompt="#",  # Match either # or >
+                prompt_count=5,  # Wait for 3 prompts (initial, after term len, after show ver)
+                timeout=5,
+                disable_auto_add_policy=False,
+                look_for_keys=False,
+                inter_command_time=1,  # Give commands time to complete
+                connect_only=False
+            )
+
+            iosxr_indicators = [
+                'ios-xr',
+                'ios xr',
+                'iosxr',
+                'asr9k',
+                'ncs-',
+                'crs-'
+            ]
+            # Check output for IOS-XR indicators
+            for indicator in iosxr_indicators:
+                if indicator in output.lower():
+                    return True
+            return False
+        
+        except Exception as e:
+            self.logger.error(f"Error checking IOS-XR platform for {device.hostname}: {str(e)}")
             return False
 
     def detect_platform(self, device: DeviceInfo, retry=False, config=None) -> Optional[str]:
@@ -110,6 +150,18 @@ class DriverDiscovery:
             device.username = config.alternate_username
             device.password = config.alternate_password
 
+        # Pre-check for IOS-XR using SSH client
+        try:
+            is_iosxr = self.check_iosxr_platform(device)
+        except Exception as e:
+            self.logger.error(f"Platform pre-check failed for {device.hostname}: {str(e)}")
+            is_iosxr = False
+
+        # Optimize driver sequence based on pre-check
+        if is_iosxr:
+            self._platform_cache[device.hostname] = 'iosxr'
+            return 'iosxr'
+
         # Pre-check for NXOS using SSH client
         try:
             is_nxos = self.check_nxos_platform(device)
@@ -141,7 +193,7 @@ class DriverDiscovery:
                 # print(f"NAPALM connecting to: {device_dict}")
                 # Attempt connection and fact gathering
                 if driver_name == 'eos':
-                    device_dict['optional_args'] ={
+                    device_dict['optional_args'] = {
                         'transport': 'ssh',
                         'use_eapi': False
                     }
@@ -255,6 +307,99 @@ class DriverDiscovery:
             return all(key in facts.get("vendor", "") for key in ["Cisco", "NX-OS"])
         return False
 
+    def _parse_ios_xr(results: Dict[str, Union[List, Dict]]) -> Dict[str, Any]:
+        """
+        Parses IOS-XR specific facts from command outputs.
+        
+        Args:
+            results: Dictionary containing command outputs.
+        
+        Returns:
+            Dictionary with parsed device facts.
+        """
+        default_facts = {
+            "uptime": -1.0,
+            "vendor": "Cisco",
+            "os_version": "Unknown",
+            "serial_number": "Unknown",
+            "model": "Unknown",
+            "hostname": "Unknown",
+            "fqdn": "Unknown",
+            "interface_list": [],
+        }
+        
+        # Deep copy to avoid modifying the default template
+        facts = deepcopy(default_facts)
+        
+        # Parse show version
+        if "show_version" in results and isinstance(results["show_version"], list) and results["show_version"]:
+            facts["os_version"] = results["show_version"][0].get("version", "Unknown")
+            facts["model"] = results["show_version"][0].get("hardware", "Unknown")
+        
+        # Parse hostname
+        if "show_running_include_hostname" in results and isinstance(results["show_running_include_hostname"], list) and results["show_running_include_hostname"]:
+            facts["hostname"] = results.get("show_running_include_hostname", "Unknown")
+        
+        # Parse interfaces
+        if "show_interfaces" in results and isinstance(results["show_interfaces"], list):
+            facts["interface_list"] = [intf.get("interface", "") for intf in results["show_interfaces"]]
+        
+        return facts
+
+    def _get_iosxr_capabilities(self, device: DeviceInfo) -> Dict:
+        """Get IOS-XR capabilities using Netmiko SSH"""
+        try:
+            from netmiko import ConnectHandler
+
+            with ConnectHandler(
+                device_type="cisco_xr",
+                host=device.ip,
+                username=device.username,
+                password=device.password,
+                timeout=device.timeout,
+                global_delay_factor=2 # IOS-XR can be slower to respond
+            ) as conn:
+            
+                commands = [
+                    'show version',
+                    'show running | include hostname',
+                    'show ip interface brief',
+                    'show interfaces',                    
+                ]
+
+                results = {}
+                for command in commands:
+                    try:
+                        output = conn.send_command(commands, use_textfsm=True)
+                        # If structure data is not possible, return empty list
+                        dict_key = command.replace(' ', '_').replace('|', '_').strip()
+                        if "|" in command:
+                            results[dict_key] = output.split('hostname')[1].strip()
+                        if isinstance(output, (list,dict)):
+                            results[dict_key] = output
+                        else:
+                            results[dict_key] = []  
+                    except Exception as e:
+                        self.logger.error(f"Error executing command '{command}': {str(e)}")
+                        results[dict_key] = []
+
+                
+                parsed_facts = self._parse_ios_xr(results)
+                interfaces = []
+                neighbors = self._get_neighbors(self, conn, 'ios')
+
+            return {
+                'facts': parsed_facts,
+                'interfaces': interfaces,
+                'driver_connection': 'Unknown',
+                'platform': 'iosxr',
+                'neighbors': neighbors
+            }
+        except Exception as e:
+            self.logger.error(f"Failed to get IOS-XR capabilities for {device.hostname}: {e}")
+            return None
+
+
     def get_device_capabilities(self, device: DeviceInfo, config=None) -> Dict:
         """Get device capabilities with Aruba/Procurve support"""
         if not device.platform:
@@ -268,6 +413,9 @@ class DriverDiscovery:
 
         if device.platform == 'eos':
             device.optional_args = {'transport': 'ssh', 'use_eapi': False}
+
+        if device.platform == 'iosxr':
+            return self._get_iosxr_capabilities(device)
 
         driver = get_network_driver(device.platform)
         device_dict = device.to_dict()
